@@ -115,3 +115,16 @@ portmap:
   
   inventree:
     - 8000
+
+  # Caddy's own HTTPS listener. The caddy-l4 plugin owns :443 and hands every
+  # connection to this loopback-side port (PROXY protocol), except the names that
+  # need nginx's 512 B TLS records (otaserv). Not opened in ufw.
+  caddy:
+    https: 8442
+
+  # InKli OTA server. tls: nginx with 512 B TLS records, loopback only, reached
+  # through caddy-l4 on :443. cert_site: Caddy-internal loopback site that only
+  # owns the certificate.
+  otaserv:
+    tls: 8449
+    cert_site: 8448

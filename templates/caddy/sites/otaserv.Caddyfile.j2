@@ -1,0 +1,20 @@
+# {{ansible_managed}}
+
+# Not a real site: Caddy only obtains and renews the certificate that nginx serves
+# for the InKli OTA devices (nginx has to terminate TLS itself to send 512 byte
+# records, which Caddy cannot). :443 reaches nginx through layer4, see the global
+# block in main.Caddyfile.j2. See the "otaserv" play.
+{{ otaserv_host }}:{{ portmap.otaserv.cert_site }} {
+	bind 127.0.0.1
+	tls {
+		# chain ending at ISRG Root X1: what the ESP trust store holds
+		issuer acme {
+			email mikkel@mikkel.cc
+			dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+			preferred_chains {
+				root_common_name "ISRG Root X1"
+			}
+		}
+	}
+	respond 404
+}

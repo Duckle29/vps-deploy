@@ -144,6 +144,15 @@ host or the power going away; a missing heartbeat here is the alarm.
       2032). `mqtt.mikkel.cc:8883` serves the shorter ISRG Root X2 chain (leaf, YE1,
       Root YE), which the bundle also trusts: check it against X2 instead.
 
+### otaserv (InKli OTA server, play `otaserv`, written 2026-11-19, not yet deployed)
+
+- [ ] HTTPS `https://otaserv.mikkel.cc/inkli/inkli-esp32.ota.bin.md5` on the external
+      Kuma, 60 s (DNS-only name, nginx with 512 B TLS records behind caddy-l4 on :443;
+      every `*.ota.bin` of the latest GitHub release is pulled by `otaserv-sync.timer`,
+      no uploads; add one monitor per firmware if you want each watched)
+- [ ] Failed `otaserv-sync.service` (the 5 min pull timer; shows in `systemctl --failed`):
+      a release that does not reach the devices.
+
 ## Skipped on purpose
 
 - Docker container monitors: need the Docker socket in Kuma (root-equivalent).

@@ -1,7 +1,7 @@
 # {{ansible_managed}}
 
 # Nextcloud for the NextTask testers on VM 106 (deploy_nexttask_cloud.yml).
-{{ nexttask_cloud_host }}:443 {
+{{ nexttask_cloud_host }} {
 	tls mikkel@mikkel.cc {
 		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
 	}

@@ -150,8 +150,8 @@
       ansible.builtin.set_fact:
         current_caddy_version: "{{ caddy_version_output.stdout | split | first }}"
 
-    # The binary is built from Caddy plus the Cloudflare DNS plugin, so a plugin
-    # version change must trigger a rebuild too, not only a Caddy version change.
+    # The binary is built from Caddy plus the Cloudflare DNS and layer4 plugins, so a
+    # plugin version change must trigger a rebuild too, not only a Caddy version change.
     # The build id of what is installed is kept in a small marker file.
     - name: Read the installed Caddy build id
       ansible.builtin.slurp:
@@ -161,11 +161,11 @@
 
     - name: Decide whether Caddy needs to be (re)built
       ansible.builtin.set_fact:
-        caddy_build_id: "{{ caddy_version }}+caddy-dns-cloudflare-{{ caddy_cloudflare_plugin_version }}"
+        caddy_build_id: "{{ caddy_version }}+caddy-dns-cloudflare-{{ caddy_cloudflare_plugin_version }}+caddy-l4-{{ caddy_l4_plugin_version }}"
         caddy_needs_build: >-
           {{ current_caddy_version is ansible.builtin.version(caddy_version, '!=')
              or ((caddy_build_marker.content | default('') | b64decode | trim)
-                 != (caddy_version ~ '+caddy-dns-cloudflare-' ~ caddy_cloudflare_plugin_version)) }}
+                 != (caddy_version ~ '+caddy-dns-cloudflare-' ~ caddy_cloudflare_plugin_version ~ '+caddy-l4-' ~ caddy_l4_plugin_version)) }}
 
     - ansible.builtin.debug:
         msg: "Current Caddy: {{ caddy_version_output.stdout }}; building {{ caddy_build_id }}"
@@ -182,10 +182,13 @@
       register: build_dir
       when: caddy_needs_build | bool
 
-    - name: Build caddy with Cloudflare DNS plugin
+    - name: Build caddy with the Cloudflare DNS and layer4 plugins
       ansible.builtin.shell:
         chdir: "{{ build_dir.path }}"
-        cmd: "xcaddy build {{ caddy_version }} --with github.com/caddy-dns/cloudflare@{{ caddy_cloudflare_plugin_version }}"
+        cmd: >-
+          xcaddy build {{ caddy_version }}
+          --with github.com/caddy-dns/cloudflare@{{ caddy_cloudflare_plugin_version }}
+          --with github.com/mholt/caddy-l4@{{ caddy_l4_plugin_version }}
       when: caddy_needs_build | bool
 
     - name: DPKG divert for custom caddy build
@@ -1633,6 +1636,254 @@
         - '{{ portmap.mosquitto[1] | string }}'
         - '{{ portmap.esp_certs[0] | string }}'
       ignore_errors: true
+
+# OTA server for the InKli devices (github.com/Duckle29/InKli, esphome/inkli.yaml).
+# The devices fetch https://otaserv.mikkel.cc/inkli/inkli-esp32.ota.bin(.md5) on
+# port 443 with a 4 KiB TLS receive buffer, so nginx serves it with 512 byte TLS
+# records; caddy-l4 routes that one SNI name to nginx (global block in
+# main.Caddyfile.j2) and Caddy only owns the certificate. Nothing is uploaded: a
+# systemd timer pulls every OTA firmware (*.ota.bin + .md5) of the latest GitHub
+# release every 5 minutes, so there is no inbound SSH and no deploy key in GitHub.
+- name: Set up the InKli OTA server (otaserv.mikkel.cc)
+  hosts: homeserver
+  become: true
+  tags:
+    - otaserv
+    - inkli
+
+  vars_files:
+    - vars/shared_vars.yml
+    - vars/port_usage.yml
+
+  vars:
+    otaserv_caddy_dir: '/var/lib/caddy/.local/share/caddy/certificates/acme-v02.api.letsencrypt.org-directory/{{ otaserv_host }}'
+
+  handlers:
+    - name: Reload caddy
+      ansible.builtin.service:
+        name: caddy
+        state: restarted
+
+    - name: Reload nginx
+      ansible.builtin.service:
+        name: nginx
+        state: reloaded
+
+  tasks:
+    - name: Install nginx, curl and jq
+      ansible.builtin.apt:
+        name:
+          - nginx
+          - curl
+          - jq
+        state: present
+
+    - name: Remove the default nginx site
+      ansible.builtin.file:
+        path: /etc/nginx/sites-enabled/default
+        state: absent
+      notify: Reload nginx
+
+    # nginx must not start before Caddy has the certificate.
+    - name: Certificate-owning site for Caddy
+      ansible.builtin.template:
+        src: templates/caddy/sites/otaserv.Caddyfile.j2
+        dest: /etc/caddy/sites/otaserv.Caddyfile
+      notify: Reload caddy
+
+    - name: Apply the Caddy config now
+      ansible.builtin.meta: flush_handlers
+
+    - name: Wait for Caddy to obtain the certificate
+      ansible.builtin.wait_for:
+        path: '{{ otaserv_caddy_dir }}/{{ otaserv_host }}.crt'
+        timeout: 120
+
+    - name: Sync user (no shell, no password)
+      ansible.builtin.user:
+        name: otaserv
+        system: true
+        shell: /usr/sbin/nologin
+        home: '{{ otaserv_dir }}'
+        create_home: false
+
+    - name: Firmware directory
+      ansible.builtin.file:
+        path: '{{ otaserv_dir }}/inkli'
+        state: directory
+        owner: otaserv
+        group: otaserv
+        mode: '0755'
+
+    - name: Sync script
+      ansible.builtin.copy:
+        dest: /usr/local/bin/otaserv-sync
+        owner: root
+        group: root
+        mode: '0755'
+        content: |
+          #!/bin/bash
+          # Managed by Ansible (deploy_homeserver.yml, play "otaserv")
+          # Mirror every OTA firmware of the latest InKli release into
+          # {{ otaserv_dir }}/inkli: each <name>.ota.bin with its <name>.ota.bin.md5.
+          # Which firmwares exist is read from the release's asset list, so a new
+          # yaml in the repo needs no change here. Each pair is downloaded next to
+          # the old files, its md5 is checked, and it is renamed into place (binary
+          # first, then md5), so a device never sees a half-written file. One bad
+          # pair does not stop the others; the unit fails at the end if any did,
+          # and whatever is already being served stays untouched.
+          # Files are never deleted: a release that is still being built (assets
+          # attached one by one) must not take the old firmwares offline.
+          set -uo pipefail
+          repo='Duckle29/InKli'
+          dest='{{ otaserv_dir }}/inkli'
+          tmp=$(mktemp -d "${dest:?}/.sync.XXXXXX")
+          trap 'rm -rf "${tmp:?}"' EXIT
+
+          curl -fsSL --retry 3 --max-time 60 -H 'Accept: application/vnd.github+json' \
+            -o "$tmp/release.json" "https://api.github.com/repos/$repo/releases/latest" || exit 1
+          tag=$(jq -r '.tag_name' "$tmp/release.json")
+          # Asset names become file names: only plain names are accepted.
+          mapfile -t names < <(jq -r '.assets[].name' "$tmp/release.json" \
+            | grep -E '^[A-Za-z0-9][A-Za-z0-9._-]*\.ota\.bin$' || true)
+          if [ -z "${names[*]:-}" ]; then
+            echo "release $tag has no .ota.bin assets (yet); nothing to do"
+            exit 0
+          fi
+
+          failed=0
+          for bin in "${names[@]}"; do
+            md5f="$bin.md5"
+            if ! jq -e --arg n "$md5f" '.assets[] | select(.name == $n)' "$tmp/release.json" >/dev/null; then
+              echo "$bin: no $md5f in release $tag, skipped" >&2; failed=1; continue
+            fi
+            ok=1
+            for f in "$bin" "$md5f"; do
+              curl -fsSL --retry 3 --max-time 180 -o "$tmp/$f" \
+                "https://github.com/$repo/releases/download/$tag/$f" && [ -s "$tmp/$f" ] || ok=0
+            done
+            if [ "$ok" -ne 1 ]; then echo "$bin: download failed" >&2; failed=1; continue; fi
+
+            # The .md5 holds the hash of the binary; refuse a mismatched pair.
+            want=$(awk '{print tolower($1); exit}' "$tmp/$md5f")
+            have=$(md5sum "$tmp/$bin" | awk '{print $1}')
+            if [ "$want" != "$have" ]; then
+              echo "$bin: $md5f says $want, the binary is $have, skipped" >&2; failed=1; continue
+            fi
+
+            if cmp -s "$tmp/$bin" "$dest/$bin" && cmp -s "$tmp/$md5f" "$dest/$md5f"; then
+              continue
+            fi
+            chmod 0644 "$tmp/$bin" "$tmp/$md5f"
+            mv -f "$tmp/$bin" "$dest/$bin"
+            mv -f "$tmp/$md5f" "$dest/$md5f"
+            echo "$bin: updated to $tag, md5 $have"
+          done
+          exit "$failed"
+
+    - name: Sync service and timer
+      ansible.builtin.copy:
+        dest: '/etc/systemd/system/{{ item.name }}'
+        owner: root
+        group: root
+        mode: '0644'
+        content: '{{ item.body }}'
+      loop:
+        - name: otaserv-sync.service
+          body: |
+            [Unit]
+            Description=Pull the latest InKli firmware release for the OTA server
+            Wants=network-online.target
+            After=network-online.target
+
+            [Service]
+            Type=oneshot
+            User=otaserv
+            Group=otaserv
+            ExecStart=/usr/local/bin/otaserv-sync
+            NoNewPrivileges=true
+            PrivateTmp=true
+            ProtectSystem=strict
+            ProtectHome=true
+            ReadWritePaths={{ otaserv_dir }}/inkli
+        - name: otaserv-sync.timer
+          body: |
+            [Unit]
+            Description=Pull the InKli firmware every 5 minutes
+
+            [Timer]
+            OnBootSec=2min
+            OnUnitActiveSec=5min
+            RandomizedDelaySec=30
+
+            [Install]
+            WantedBy=timers.target
+      loop_control:
+        label: '{{ item.name }}'
+      register: otaserv_sync_units
+
+    - name: Reload systemd units
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: otaserv_sync_units is changed
+
+    # First fill, so the devices have a binary before the first timer run.
+    - name: Fetch the firmware now
+      ansible.builtin.command:
+        cmd: systemctl start otaserv-sync.service
+      changed_when: false
+
+    - name: Enable and start the sync timer
+      ansible.builtin.systemd:
+        name: otaserv-sync.timer
+        enabled: true
+        state: started
+
+    - name: nginx site
+      ansible.builtin.template:
+        src: templates/nginx/otaserv.conf.j2
+        dest: /etc/nginx/conf.d/otaserv.conf
+      notify: Reload nginx
+
+    # The retire-esp-mqtt play disabled nginx, so this play turns it back on.
+    - name: Enable and start nginx
+      ansible.builtin.service:
+        name: nginx
+        enabled: true
+        state: started
+
+    # Caddy renews the certificate in place; nginx has to be told.
+    - name: Reload nginx when Caddy renews the certificate
+      ansible.builtin.copy:
+        dest: '/etc/systemd/system/{{ item.name }}'
+        content: '{{ item.body }}'
+      loop:
+        - name: otaserv-reload.path
+          body: |
+            [Unit]
+            Description=Watch the otaserv certificate for renewal
+            [Path]
+            PathChanged={{ otaserv_caddy_dir }}/{{ otaserv_host }}.crt
+            Unit=otaserv-reload.service
+            [Install]
+            WantedBy=multi-user.target
+        - name: otaserv-reload.service
+          body: |
+            [Unit]
+            Description=Reload nginx after otaserv certificate renewal
+            [Service]
+            Type=oneshot
+            ExecStart=/bin/systemctl reload nginx
+      loop_control:
+        label: '{{ item.name }}'
+      register: otaserv_units
+
+    - name: Enable the renewal watcher
+      ansible.builtin.systemd:
+        name: otaserv-reload.path
+        enabled: true
+        state: started
+        daemon_reload: '{{ otaserv_units is changed }}'
 
 - name: Install InvenTree (inventree.mikkel.cc)
   hosts: homeserver
