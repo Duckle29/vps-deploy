@@ -702,9 +702,13 @@
         url: https://github.com/immich-app/immich/releases/latest/download/docker-compose.yml
         dest: /opt/immich_compose/docker-compose.yml 
 
+    # pull: always, because IMMICH_VERSION=v3 is a moving tag: without it the
+    # compose project keeps the image that was first pulled and never gets the
+    # v3.x security fixes.
     - name: docker-compose up
       community.docker.docker_compose_v2:
         project_src: /opt/immich_compose
+        pull: always
       register: output
     
     - name: Compose output

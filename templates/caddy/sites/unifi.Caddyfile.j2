@@ -1,11 +1,22 @@
 # {{ansible_managed}}
 
+# LAN and WireGuard only. The names still resolve publicly (home.mikkel.cc), so
+# anything whose client address (as Caddy resolved it) is not private gets the
+# connection dropped. UniFi devices adopt through ubnt.mikkel.cc:80 /inform below,
+# which stays open on the WAN forward.
 ubnt.mikkel.cc, unifi.mikkel.cc {
-    reverse_proxy localhost:{{portmap.unifi[0]}} {
-        transport http {
-            tls_insecure_skip_verify
+    @external not client_ip private_ranges
+    handle @external {
+        abort
+    }
+
+    handle {
+        reverse_proxy localhost:{{portmap.unifi[0]}} {
+            transport http {
+                tls_insecure_skip_verify
+            }
+            header_up - Authorization
         }
-        header_up - Authorization
     }
 }
 
