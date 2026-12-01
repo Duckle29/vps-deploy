@@ -1,0 +1,51 @@
+# {{ansible_managed}}
+
+# Port 443 belongs to the layer4 app below, which routes by TLS SNI. Names that need
+# nginx's 512 byte TLS records (otaserv, small ESP receive buffers) go to nginx;
+# everything else is handed to Caddy's own HTTPS listener on loopback-side port
+# {{ portmap.caddy.https }} with a PROXY protocol header, so Caddy still sees the real
+# client address. Port {{ portmap.caddy.https }} is not opened in ufw.
+{
+	https_port {{ portmap.caddy.https }}
+	# No HTTP/3: the QUIC listener would sit on UDP {{ portmap.caddy.https }}, which is not reachable,
+	# and Caddy would advertise that port to clients.
+	servers {
+		protocols h1 h2
+		# Requests arriving from Cloudflare's ranges are trusted to say who the real
+		# visitor is. Direct (DNS-only) clients are never in these ranges, so they
+		# cannot spoof a client IP. Sites pass {client_ip} on to their backends.
+		trusted_proxies static {{ cloudflare_ips | join(' ') }}
+		client_ip_headers CF-Connecting-IP X-Forwarded-For
+	}
+	# The named block replaces the one above for this listener, so it repeats it.
+	servers :{{ portmap.caddy.https }} {
+		protocols h1 h2
+		listener_wrappers {
+			proxy_protocol {
+				allow 127.0.0.1/32
+			}
+			tls
+		}
+		trusted_proxies static {{ cloudflare_ips | join(' ') }}
+		client_ip_headers CF-Connecting-IP X-Forwarded-For
+	}
+	layer4 {
+		:443 {
+			@otaserv tls sni {{ otaserv_host }}
+			route @otaserv {
+				proxy {
+					upstream 127.0.0.1:{{ portmap.otaserv.tls }}
+					proxy_protocol v2
+				}
+			}
+			route {
+				proxy {
+					upstream 127.0.0.1:{{ portmap.caddy.https }}
+					proxy_protocol v2
+				}
+			}
+		}
+	}
+}
+
+import "/etc/caddy/sites/*.Caddyfile"

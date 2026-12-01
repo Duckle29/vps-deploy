@@ -1,9 +1,35 @@
 cert_dir: '/etc/ssl/ansible'
 domain: 'mikkel.cc'
+domain_mikkelcc: 'mikkel.cc'
 autotorrent_webroot: '/srv/autotorrent.mikkel.cc'
 mikkelcc_webroot: '/srv/mikkel.cc'
 blog_webroot: '/srv/blog.mikkel.cc'
 snuletekorg_webroot: '/srv/snuletek.org'
 shlink_domain: 'sche.cc'
+# Nextcloud for the NextTask beta testers, VM 106 (proxmox.yml, deploy_nexttask_cloud.yml)
+nexttask_cloud_host: 'nexttask.mikkel.cc'
+nexttask_cloud_ip: '192.168.6.8'
+nexttask_cloud_port: 8080
 wifir_webroot: '/srv/wifir.mikkel.cc'
 mqtt_container_name: 'duQTT-Mosquitto'
+# v2.11.7: the oldest Caddy the pinned caddy-l4 release (v0.1.3) builds against.
+caddy_version: 'v2.11.7'
+# v0.2.3 rejects the newer Cloudflare API token format (cfut_..., 53 chars) with
+# "API token appears invalid"; v0.2.4 accepts it.
+caddy_cloudflare_plugin_version: 'v0.2.4'
+# Layer 4 (SNI routing on :443). Pinned to a tag: the Go module proxy and checksum
+# database make a tag immutable once fetched, so a later force-push cannot swap it.
+caddy_l4_plugin_version: 'v0.1.3'
+nfs_server: 'hexos1.home'
+nfs_share: '/mnt/HDDs/microservices'
+esp_certs_host: 'espcerts.mikkel.cc'
+esp_certs_dir: '/srv/espcerts'
+esp_ota_host: 'esp.mikkel.cc'
+esp_ota_dir: '/srv/esp-ota'
+mqtt_host: 'mqtt.mikkel.cc'
+mosquitto_dir: '/srv/mosquitto'
+inventree_domain: 'inventree.mikkel.cc'
+inventree_dir: '/srv/inventree'
+# OTA server for the InKli devices (and the GitHub workflow that publishes to it)
+otaserv_host: 'otaserv.mikkel.cc'
+otaserv_dir: '/srv/otaserv'

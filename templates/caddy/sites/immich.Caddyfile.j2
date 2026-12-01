@@ -1,0 +1,9 @@
+# {{ansible_managed}}
+
+immich.mikkel.cc {
+    # To take Immich offline while a CVE is unpatched, uncomment (snippet is
+    # defined in cve-maintenance.Caddyfile.j2), deploy with --tags sites, and
+    # update the CVE ids in that snippet:
+    # import cve_maintenance
+    reverse_proxy http://127.0.0.1:{{portmap.immich.server}}
+}

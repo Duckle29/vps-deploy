@@ -1,0 +1,38 @@
+# {{ansible_managed}}
+
+# OTA server for the InKli devices. Their TLS stack has a 4 KiB receive buffer, so
+# every TLS record must be at most 512 bytes. Plain HTTP/1.1, no HTTP/2, no
+# compression. Reached only through caddy-l4 on :443 (SNI {{ otaserv_host }}), which
+# sends a PROXY protocol header so the log shows the real client.
+server {
+    listen 127.0.0.1:{{ portmap.otaserv.tls }} ssl proxy_protocol;
+    server_name {{ otaserv_host }};
+
+    set_real_ip_from 127.0.0.1;
+    real_ip_header proxy_protocol;
+
+    ssl_certificate     {{ otaserv_caddy_dir }}/{{ otaserv_host }}.crt;
+    ssl_certificate_key {{ otaserv_caddy_dir }}/{{ otaserv_host }}.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_buffer_size 512;
+    ssl_session_tickets off;
+
+    gzip off;
+    sendfile off;
+    access_log /var/log/nginx/otaserv.access.log;
+
+    # {{ otaserv_dir }}/inkli is filled by otaserv-sync.timer from the GitHub release.
+    # the sync script's temporary directories
+    location ~ /\. {
+        return 404;
+    }
+
+    location /inkli/ {
+        root {{ otaserv_dir }};
+        autoindex off;
+    }
+
+    location / {
+        return 404;
+    }
+}
