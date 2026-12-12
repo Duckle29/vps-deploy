@@ -27,6 +27,13 @@ server {
         return 404;
     }
 
+    # Version page, also written by the sync script.
+    location = / {
+        root {{ otaserv_dir }}/inkli;
+        charset utf-8;
+        try_files /index.html =404;
+    }
+
     location /inkli/ {
         root {{ otaserv_dir }};
         autoindex off;

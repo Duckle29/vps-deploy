@@ -1736,6 +1736,8 @@
           # first, then md5), so a device never sees a half-written file. One bad
           # pair does not stop the others; the unit fails at the end if any did,
           # and whatever is already being served stays untouched.
+          # When every pair is in place, index.html (the page at /) is rewritten to
+          # name that release, so it never announces a version that is not served.
           # Files are never deleted: a release that is still being built (assets
           # attached one by one) must not take the old firmwares offline.
           set -uo pipefail
@@ -1783,7 +1785,31 @@
             mv -f "$tmp/$md5f" "$dest/$md5f"
             echo "$bin: updated to $tag, md5 $have"
           done
-          exit "$failed"
+          [ "$failed" -eq 0 ] || exit 1
+
+          # @html: the values come from GitHub and go straight into the page.
+          version=$(jq -r '.tag_name | @html' "$tmp/release.json")
+          url=$(jq -r '.html_url | @html' "$tmp/release.json")
+          published=$(jq -r '.published_at[0:10] | @html' "$tmp/release.json")
+          cat >"$tmp/index.html" <<EOF || exit 1
+          <!doctype html>
+          <html lang="en">
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>InKli firmware</title>
+          <style>
+            :root { color-scheme: light dark; }
+            body { font-family: system-ui, sans-serif; text-align: center; margin-top: 20vh; }
+          </style>
+          <h1>InKli firmware</h1>
+          <p>Latest version: <strong>$version</strong> ($published)</p>
+          <p><a href="$url">Release on GitHub</a></p>
+          EOF
+          if ! cmp -s "$tmp/index.html" "$dest/index.html"; then
+            chmod 0644 "$tmp/index.html"
+            mv -f "$tmp/index.html" "$dest/index.html" || exit 1
+            echo "index.html: now shows $tag"
+          fi
 
     - name: Sync service and timer
       ansible.builtin.copy:
