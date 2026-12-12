@@ -2121,3 +2121,135 @@
 
         container_default_behavior: 'no_defaults'
         detach: true
+
+# Moved here from the TrueNAS app. Notes and attachments are all in Postgres.
+# First run (restores the TrueNAS dump; also switches the Caddy site over):
+#   ansible-playbook deploy_homeserver.yml -Kt joplin,sites -e joplin_dump=joplin.dump
+- name: Install Joplin Server (joplin.mikkel.cc)
+  hosts: homeserver
+  become: True
+  tags:
+    - joplin
+
+  vars_files:
+    - vars/port_usage.yml
+    - vars/credentials.yml
+
+  vars:
+    joplin_version: '3.7.6'
+    joplin_postgres_version: '18'
+
+  tasks:
+    - name: Create joplin network
+      community.docker.docker_network:
+        name: joplin
+
+    # On the VM's local disk, covered by the nightly PBS backup of VM 101
+    - name: Create joplin database volume
+      community.docker.docker_volume:
+        name: joplin_db
+        labels:
+          application: "joplin"
+          managed_by: "ansible"
+
+    - name: Start the joplin database
+      community.docker.docker_container:
+        name: joplin-postgres
+        image: 'postgres:{{ joplin_postgres_version }}'
+        networks:
+          - name: joplin
+        restart_policy: 'unless-stopped'
+        volumes:
+          # Postgres 18+ keeps its data in a versioned subdirectory of this
+          - 'joplin_db:/var/lib/postgresql'
+        env:
+          POSTGRES_USER: 'joplin'
+          POSTGRES_DB: 'joplin'
+          POSTGRES_PASSWORD: '{{ credentials.joplin.database_pass }}'
+        healthcheck:
+          # Over TCP: the temporary server used during initdb only has a socket
+          test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'joplin', '-d', 'joplin']
+          interval: 5s
+          timeout: 5s
+          retries: 20
+
+        container_default_behavior: 'no_defaults'
+        detach: true
+
+    - name: Wait for the joplin database
+      community.docker.docker_container_info:
+        name: joplin-postgres
+      register: joplin_db_info
+      until: joplin_db_info.container.State.Health.Status == 'healthy'
+      retries: 30
+      delay: 5
+
+    - name: Check whether the joplin database has data
+      community.docker.docker_container_exec:
+        container: joplin-postgres
+        argv: [psql, -U, joplin, -d, joplin, -tAc, "SELECT to_regclass('public.users') IS NOT NULL"]
+      register: joplin_db_state
+      changed_when: false
+
+    # Started on an empty database, Joplin Server creates admin@localhost with
+    # the password "admin", on a public name.
+    - name: Refuse to start Joplin on an empty database
+      ansible.builtin.assert:
+        that: joplin_db_state.stdout | trim == 't' or joplin_dump is defined
+        fail_msg: 'The database is empty: pass -e joplin_dump=<pg_dump -Fc file>'
+
+    - name: Restore the dump into the empty database
+      when: joplin_db_state.stdout | trim != 't'
+      block:
+        - name: Copy the dump to the server
+          ansible.builtin.copy:
+            src: '{{ joplin_dump }}'
+            dest: /root/joplin.dump
+            mode: '0600'
+
+        - name: Copy the dump into the database container
+          ansible.builtin.command: docker cp /root/joplin.dump joplin-postgres:/tmp/joplin.dump
+          changed_when: true
+
+        # One transaction: a failed restore leaves the database empty for a retry
+        - name: Restore the dump
+          community.docker.docker_container_exec:
+            container: joplin-postgres
+            argv: [pg_restore, -U, joplin, -d, joplin, --no-owner, --single-transaction, /tmp/joplin.dump]
+          register: joplin_restore
+          failed_when: joplin_restore.rc != 0
+          changed_when: true
+
+      always:
+        - name: Remove the dump from the server
+          ansible.builtin.file:
+            path: /root/joplin.dump
+            state: absent
+
+        - name: Remove the dump from the container
+          community.docker.docker_container_exec:
+            container: joplin-postgres
+            argv: [rm, -f, /tmp/joplin.dump]
+          changed_when: false
+
+    - name: Start Joplin Server
+      community.docker.docker_container:
+        name: joplin
+        image: 'joplin/server:{{ joplin_version }}'
+        networks:
+          - name: joplin
+        ports:
+          - '127.0.0.1:{{ portmap.joplin[0] }}:22300'
+        restart_policy: 'unless-stopped'
+        env:
+          APP_PORT: '22300'
+          APP_BASE_URL: 'https://joplin.mikkel.cc'
+          DB_CLIENT: 'pg'
+          POSTGRES_HOST: 'joplin-postgres'
+          POSTGRES_PORT: '5432'
+          POSTGRES_DATABASE: 'joplin'
+          POSTGRES_USER: 'joplin'
+          POSTGRES_PASSWORD: '{{ credentials.joplin.database_pass }}'
+
+        container_default_behavior: 'no_defaults'
+        detach: true

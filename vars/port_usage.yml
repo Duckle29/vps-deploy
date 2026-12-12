@@ -38,8 +38,9 @@ portmap:
   unms:
     - 9443
 
+  # Joplin Server (joplin.mikkel.cc), loopback, behind Caddy
   joplin:
-    - 30027
+    - 22300
 
   usdn:
     - 8443
