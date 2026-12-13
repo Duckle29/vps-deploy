@@ -1,0 +1,21 @@
+# {{ansible_managed}}
+
+# LAN and WireGuard only: no public DNS record, the name is resolved by UniFi DNS,
+# and anything from a public address is dropped. The certificate comes from the
+# DNS challenge, so it needs no inbound access.
+storage.mikkel.cc {
+    log
+    tls mikkel@mikkel.cc {
+        dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+    }
+
+    @external not client_ip private_ranges
+    handle @external {
+        abort
+    }
+
+    handle {
+        encode zstd gzip
+        reverse_proxy http://127.0.0.1:{{ portmap.webdirstat[0] }}
+    }
+}

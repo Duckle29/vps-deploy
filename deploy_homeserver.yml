@@ -337,9 +337,11 @@
         state: present
 
     # The NAS is a VM on the same Proxmox host and can come up after this VM
-    # (power cut, host reboot). _netdev orders the mount after the network,
-    # the long mount timeout lets systemd keep retrying until the NAS answers,
-    # and nofail keeps a missing NAS from dropping boot into emergency mode.
+    # (power cut, host reboot, NAS update). _netdev orders the mount after the
+    # network. mount.nfs itself gives up after 2 minutes by default, so
+    # retry=10000 (minutes) keeps it trying, and the infinite mount timeout stops
+    # systemd cutting it off. Docker waits for the mount (below). nofail keeps a
+    # missing NAS from dropping boot into emergency mode.
     - name: Setup and mount NAS share
       ansible.posix.mount:
         src: hexos1.home:/mnt/HDDs/microservices
@@ -347,7 +349,7 @@
         boot: yes
         fstype: nfs
         state: mounted
-        opts: rw,sync,hard,_netdev,nofail,x-systemd.mount-timeout=600
+        opts: rw,sync,hard,_netdev,nofail,x-systemd.mount-timeout=infinity,retry=10000
 
     # Docker must not start before the share is there: containers with bind
     # mounts under /mnt/hexos would otherwise fail or, for plain host-path
@@ -751,6 +753,7 @@
       - ubnt.mikkel.cc
       - joplin.mikkel.cc
       - inventree.mikkel.cc
+      - storage.mikkel.cc
 
   tasks:
     # SQLite: the data volume stays on the VM's local disk (Kuma does not
@@ -2144,6 +2147,83 @@
           timeout: 5s
           retries: 10
           start_period: 20s
+
+        container_default_behavior: 'no_defaults'
+        detach: true
+
+# Treemap of what uses the space on VM 101 and its NAS share (storage.mikkel.cc,
+# LAN only). https://github.com/treewyrm/webdirstat
+- name: Install WebDirStat (storage.mikkel.cc)
+  hosts: homeserver
+  become: True
+  tags:
+    - webdirstat
+
+  vars_files:
+    - vars/port_usage.yml
+    - vars/credentials.yml
+
+  vars:
+    webdirstat_image: 'treewyrm/webdirstat:0.1.1@sha256:17a578e904ee10e8e46cdd1bcb8b07c0fbb57d828c985e2ea4ca721e1828f9ac'
+
+  tasks:
+    # Without a password anyone on the LAN could browse every file name
+    - name: Check that the WebDirStat secrets are set
+      ansible.builtin.assert:
+        that:
+          - credentials.webdirstat.password | default('', true) | length > 0
+          - credentials.webdirstat.session_secret | default('', true) | length >= 32
+        fail_msg: 'Set credentials.webdirstat.password and session_secret in vars/credentials.yml'
+
+    # The scan database, on the VM's local disk
+    - name: Create the WebDirStat database volume
+      community.docker.docker_volume:
+        name: webdirstat_db
+        labels:
+          application: "webdirstat"
+          managed_by: "ansible"
+
+    - name: Start WebDirStat
+      community.docker.docker_container:
+        name: webdirstat
+        image: '{{ webdirstat_image }}'
+        ports:
+          - '127.0.0.1:{{ portmap.webdirstat[0] }}:8080'
+        network_mode: bridge
+        restart_policy: 'unless-stopped'
+        security_opts:
+          - 'no-new-privileges:true'
+        mounts:
+          - type: volume
+            source: webdirstat_db
+            target: /db
+          - type: bind
+            source: /mnt/hexos
+            target: /data/nas
+            read_only: true
+          # non_recursive: leaves out the NAS-backed volumes mounted inside,
+          # which would otherwise be counted twice
+          - type: bind
+            source: /var/lib/docker/volumes
+            target: /data/volumes
+            read_only: true
+            non_recursive: true
+          - type: bind
+            source: /opt
+            target: /data/opt
+            read_only: true
+        env:
+          # Root, to be able to read every folder. The scanned mounts are read-only.
+          PUID: '0'
+          PGID: '0'
+          ROOTS: 'NAS=/data/nas,Docker volumes=/data/volumes,Opt=/data/opt'
+          # One scan a night, after the backups (00:00-03:00) and the UniFi
+          # updates (04:00). Only seeds the first start, later edits are in the UI.
+          TZ: 'Europe/Copenhagen'
+          SCAN_INTERVAL: '20h'
+          SCAN_WINDOWS: 'Mon-Sun 05:00-07:00'
+          PASSWORD: '{{ credentials.webdirstat.password }}'
+          SESSION_SECRET: '{{ credentials.webdirstat.session_secret }}'
 
         container_default_behavior: 'no_defaults'
         detach: true
