@@ -3,7 +3,7 @@
 Monitor config lives only in the Kuma UIs (SQLite), so this file is the record and
 the checklist. Tick a box when the monitor exists and shows green.
 
-Last updated: 2026-10-17 (esp/mqtt monitors added after the move to the homeserver). Ticked from both Kumas' `/metrics` (all existing monitors
+Last updated: 2026-12-12 (Joplin monitors added; boxes ticked from `/metrics` on 2026-10-17). Ticked from both Kumas' `/metrics` (all existing monitors
 were UP, TLS certs valid). `/metrics` does not expose retries, intervals, resend,
 cert-expiry notification settings, retention or maintenance windows, so those global
 items stay unticked until confirmed in the UI.
@@ -55,7 +55,7 @@ HTTPS, interval 60 s, timeout 20 s, retries 2, "ignore TLS errors" off.
 - [x] nexttask.mikkel.cc (`/status.php`, keyword `"installed":true`): the tester Nextcloud on VM 106
 - [x] immich.mikkel.cc (`/api/server/ping`, keyword `pong`)
 - [x] unifi.mikkel.cc / ubnt.mikkel.cc
-- [x] joplin.mikkel.cc: not monitored on purpose; Joplin is being retired for Nextcloud Notes
+- [x] joplin.mikkel.cc (`/api/ping`, keyword `Joplin Server is running`)
 
 ### Group: Internal services (LAN only, no public DNS)
 
@@ -63,6 +63,7 @@ Names that exist only in UniFi DNS. They still need an entry in `kuma_local_host
 
 - [x] inventree.mikkel.cc: JSON query monitor on
       `https://inventree.mikkel.cc/api/system/health/`, expression `status`, expected value `ok`
+- [ ] storage.mikkel.cc (`/api/health`)
 
 ### Group: Infrastructure (checked against /metrics 2026-10-14)
 
@@ -94,6 +95,7 @@ Not monitored: **SSH on the NAS**. SSH is off on HexOS (a TCP check on
   accept 302 until 2026-10-21, which went down with Shlink's CVE maintenance page.
 - [x] Nextcloud: `/status.php`, keyword `"installed":true`
 - [x] Immich: `/api/server/ping`, keyword `pong`
+- [x] Joplin: `https://joplin.mikkel.cc/api/ping`, keyword `Joplin Server is running`
 - [x] Webhook server: `webhooks.mikkel.cc/`, accept 404
 - [x] Blog / snuletek.org: HTTPS, keyword from the page title
 - [x] Home Kuma alive: `https://status2.mikkel.cc/`, keyword `Uptime Kuma`
