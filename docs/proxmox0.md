@@ -100,6 +100,19 @@ Checked 2026-10-13, the `.dpkg-dist` leftovers were deleted:
 - `storage.cfg`: `local`, `local-zfs`, and `hexos-share` (CIFS, empty, obsolete;
   remove with `pvesm remove`).
 
+### Notifications
+
+Hand-made, not in `proxmox.yml` (2026-12-17): the built-in `default-matcher`
+(everything to `mail-to-root`) is inverted for successful vzdump runs, so the
+nightly backup only mails on warning or error. Success is reported to Kuma by
+the vzdump hook anyway. The backup job's own `mailnotification` is ignored by
+PVE 9 (notification-system mode), so the matcher is the only place to do this:
+
+    pvesh set /cluster/notifications/matchers/default-matcher \
+      --match-field exact:type=vzdump --match-severity info --mode all --invert-match 1
+
+Undo with `--delete match-field,match-severity,invert-match`.
+
 ### Secrets on the host
 
 - `/root/.config/borg/*.pass` and `/root/.ssh/borg_*_ed25519`: the Storage Box
