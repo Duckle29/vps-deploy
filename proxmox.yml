@@ -19,6 +19,7 @@
 #   - the four backup scripts (/usr/local/sbin), six systemd units/timers,
 #     /etc/default/* Uptime Kuma push URLs (from credentials.yml), the vzdump
 #     hook line in /etc/vzdump.conf
+#   - default-matcher of the PVE notifications: successful vzdump runs are not mailed
 #   - the vzdump job nightly-vms: CREATED if missing, never updated; edit it in
 #     PVE and keep the values in this file in sync
 #   - the NFS automounts of the TrueNAS snapshot clones (fstab block, /mnt/nas)
@@ -414,6 +415,26 @@
         --storage pbs-main --mode snapshot --vmid 101,103,105,106
         --prune-backups keep-all=1 --notes-template '{{ '{{guestname}}' }}' --enabled 1
       when: nightly_job.rc != 0
+
+    # A successful vzdump run is reported to Kuma by the hook, so do not mail it:
+    # invert "type is vzdump AND severity is info" on the built-in matcher. (The
+    # job's mailnotification is ignored in notification-system mode.)
+    - name: Read the default notification matcher
+      ansible.builtin.command: pvesh get /cluster/notifications/matchers/default-matcher --output-format json
+      register: default_matcher
+      changed_when: false
+      check_mode: false
+
+    - name: Do not mail successful vzdump runs
+      ansible.builtin.command: >-
+        pvesh set /cluster/notifications/matchers/default-matcher
+        --match-field exact:type=vzdump --match-severity info
+        --mode all --invert-match 1
+      when: >-
+        (default_matcher.stdout | from_json).get('invert-match', 0) | int != 1
+        or (default_matcher.stdout | from_json).get('match-field', []) != ['exact:type=vzdump']
+        or (default_matcher.stdout | from_json).get('match-severity', []) != ['info']
+        or (default_matcher.stdout | from_json).get('mode') != 'all'
 
     - name: Enable and start the timers
       ansible.builtin.systemd_service:
